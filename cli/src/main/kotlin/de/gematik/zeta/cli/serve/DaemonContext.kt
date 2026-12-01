@@ -26,6 +26,7 @@ import de.gematik.zeta.catalog.ServiceDiscoveryClient
 import de.gematik.zeta.cli.CliConfig
 import de.gematik.zeta.cli.client.applyCliHttpDefaults
 import de.gematik.zeta.cli.connector.ConnectorSession
+import de.gematik.zeta.cli.http.logPepRejections
 import de.gematik.zeta.cli.client.originOf
 import de.gematik.zeta.cli.lifecycle.ensureLoggedIn
 import de.gematik.zeta.cli.popp.CardTransport
@@ -157,7 +158,7 @@ internal class DaemonContext(
             log.debug { "building warm session for $resource $scopes" }
             val sdk = buildZetaSdkClient(resource, scopes, storagePath, tokenProvider, cliConfig)
             ensureLoggedIn(sdk)
-            val http = sdk.httpClient { applyCliHttpDefaults(cliConfig) }
+            val http = sdk.httpClient { applyCliHttpDefaults(cliConfig) }.logPepRejections()
             WarmSession(sdk, http).also { cache[key] = it; startRefreshJob(key, sdk) }
         }
     }
