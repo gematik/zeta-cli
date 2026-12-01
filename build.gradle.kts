@@ -62,7 +62,7 @@ allprojects {
 val distDirName = "zeta-${project.version}"
 val distRoot = layout.buildDirectory.dir("dist/$distDirName")
 
-val assembleDist by tasks.registering(Sync::class) {
+val assembleDist = tasks.register<Sync>("assembleDist") {
     group = "distribution"
     description = "Stage the zeta application image into the release tree."
     dependsOn(":cli:installDist")
@@ -85,7 +85,7 @@ fun CopySpec.distContents() {
     }
 }
 
-val distTar by tasks.registering(Tar::class) {
+val distTar = tasks.register<Tar>("distTar") {
     group = "distribution"
     description = "Pack the merged distribution into a gzip tarball."
     dependsOn(assembleDist)
@@ -96,7 +96,7 @@ val distTar by tasks.registering(Tar::class) {
     distContents()
 }
 
-val distZip by tasks.registering(Zip::class) {
+val distZip = tasks.register<Zip>("distZip") {
     group = "distribution"
     description = "Pack the merged distribution into a zip."
     dependsOn(assembleDist)

@@ -101,7 +101,7 @@ application {
     )
 }
 
-val generateBuildConfig by tasks.registering {
+val generateBuildConfig = tasks.register("generateBuildConfig") {
     val outputDir = layout.buildDirectory.dir("generated/sources/buildconfig/kotlin/main")
     val versionStr = providers.provider { project.version.toString() }
     val resolvedSdkVersion = zetaSdkVersion
@@ -153,7 +153,7 @@ tasks.named<CreateStartScripts>("startScripts") {
 // line spells out every jar, so a long install path broke the Windows launcher. A manifest-only jar
 // lists them instead (relative to itself, in Gradle's order), the launcher needs a single entry, and
 // jars left over from an older install in lib/ are never loaded. The Unix script has no such limit.
-val launcherJar by tasks.registering(Jar::class) {
+val launcherJar = tasks.register<Jar>("launcherJar") {
     archiveFileName.set("zeta-launcher.jar")
     destinationDirectory.set(layout.buildDirectory.dir("launcher-jar"))
     val runtimeFiles: FileCollection = configurations.runtimeClasspath.get()
@@ -185,7 +185,7 @@ tasks.named<CreateStartScripts>("startScripts") {
 // OTLP only, and alpha artifacts carry no compatibility guarantee. Every Ktor module must sit on the
 // catalog's Ktor version, which tracks the SDK's: a module only the SDK pulls in keeps the SDK's version,
 // so a catalog that drifts from it mixes Ktor versions at runtime. Fails `check` with the dependency path.
-val checkRuntimeClasspath by tasks.registering {
+val checkRuntimeClasspath = tasks.register("checkRuntimeClasspath") {
     group = "verification"
     description = "Fail if the runtime classpath contains Prometheus or alpha OpenTelemetry modules, " +
         "or Ktor modules off the catalog's Ktor version."
