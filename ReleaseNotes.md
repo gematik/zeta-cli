@@ -1,6 +1,12 @@
 <img align="right" width="250" height="47" src="images/gematik-logo.png"/> <br/>    
  
 # Release Notes ZETA CLI
+## Release 0.16.1
+### changes
+- Bump `zeta-sdk` dependency to 2.0.10
+- Fix client registration against ZETA Guard 1.2.x/1.3.x: zeta-sdk 2.0.10 sends `platform`, `product_id` and `product_version` only to guards that support API 2.x
+- `zeta serve` warm sessions log the PEP's reason when it rejects a request, like `zeta http` already did
+
 ## Release 0.16.0
 ### changes
 - Bump `zeta-sdk` dependency to 2.0.8
