@@ -144,6 +144,7 @@ attempt** and **what each attempt does**:
 | **`login-and-vsdm-storm`** | all tokens + ASL state | one authenticated read from the `request:` block, driving the whole cold chain (token exchange + ASL handshake + read), PoPP token attached | the full end-to-end read path |
 | **`refresh-storm`** | access token only | `authenticate()` from a surviving refresh token | the refresh path (cheaper — no subject-token verify / ASL) |
 | **`register-storm`** | **all state** — registration, tokens, ASL, discovery cache | the full cold cycle: discovery → nonce → **fresh DCR** → token exchange, verified via `status()` | registration + token under load; reproduces a client-rotation long-term test |
+| **`read-storm`** | picked per attempt from `expire-weights:` — access token only, or both tokens | one authenticated read from the `request:` block through the PEP; the SDK refreshes (access token expired) or exchanges anew (both expired) inside the read. No PoPP by default | the read path of an established client, split into its refresh and exchange parts |
 | **`discover-storm`** | **all state** (forces a real fetch) | only `discover()` — fetch + validate the well-known metadata, verified by asserting the config actually persisted (`discover()` swallows fetch failures) | the lightest guard interaction; a **harness self-test** for rate control / concurrency / reporting with minimal server load |
 
 > **`register-storm` re-registers every attempt.** Each attempt creates a **new server-side OAuth
@@ -151,7 +152,25 @@ attempt** and **what each attempt does**:
 > the way to reproduce registration-pool exhaustion. It also **accumulates clients in Keycloak**; clean
 > them up afterwards. Run `preflight` first to seed the client slots the run iterates.
 
-### `request:` — the read for `login-and-vsdm-storm` (required for that scenario)
+### `read-storm` — a read after the tokens expired at random
+
+```yaml
+scenario: read-storm
+expire-weights:      # both keys are integers >= 0, the sum must be > 0
+  access: 3          # access token wiped, refresh token kept: the SDK refreshes, then reads
+  all: 1             # both tokens wiped: the SDK does a new token exchange, then reads
+request:
+  url: https://guard.example/resource
+  op: read
+```
+
+Each attempt draws its expiry from the weights (seeded by `cohort.seed` when set), wipes that state and
+sends the `request:`. The report labels the attempt `<op>/refresh` or `<op>/exchange`, so each path has its
+own latency and failure rows. The measured latency is the whole attempt, the refresh or exchange included.
+The ASL session is not wiped. `popp` defaults to `false` here, since a read through the PEP needs no PoPP
+token; set it to `true` to attach one as for `login-and-vsdm-storm`.
+
+### `request:` — the read for `login-and-vsdm-storm` and `read-storm` (required for those scenarios)
 
 ```yaml
 request:
@@ -159,7 +178,7 @@ request:
   method: GET                                   # default GET
   headers:                                      # optional extra request headers
     Accept: application/fhir+json
-  popp: true                                    # attach the identity's cached PoPP token as the PoPP header
+  popp: true                                    # attach the identity's cached PoPP token as the PoPP header (default true; false for read-storm)
   expect-status: [200, 304]                     # success set — a single int or a list
   op: vsdm                                      # reporter label for the attempt
 ```
@@ -265,6 +284,10 @@ the cold chain once, and asserts the facts a status code can't:
   from `HAS_REFRESH_TOKEN`; `register-storm` starts cold (`NOT_REGISTERED`) and re-runs the full DCR cycle.
 - **VSDM** (`login-and-vsdm-storm`): the read establishes an ASL session (storage populated) and returns a
   FHIR bundle **carrying the insurant (KVNR) from the PoPP token that was sent**.
+- **read** (`read-storm`): both paths run once, the exchange first (both tokens expired,
+  `REGISTERED_NO_VALID_TOKENS` before; it leaves the refresh token the next path needs), then the refresh
+  (access token expired, `HAS_REFRESH_TOKEN` before). Each read is accepted and ends in
+  `HAS_ACCESS_AND_REFRESH_TOKEN`.
 
 ```
 verify [login-and-vsdm-storm] — client ws-01 (identity 5-2-…, insurant X1102…)
@@ -290,7 +313,7 @@ Because the SDK's `discover()` / `register()` / `authenticate()` return `Result<
 success even when the underlying flow failed, the harness does **not** trust those Results alone. After
 each step it **re-reads `status()`** — the one call that reflects real state — and treats a step as a
 failure unless the status actually advanced (registration present; an access **and** refresh token minted).
-For `login-and-vsdm-storm` the authenticated read's own HTTP status is checked against `expect-status`.
+For `login-and-vsdm-storm` and `read-storm` the authenticated read's own HTTP status is checked against `expect-status`.
 This is why the reported failure count is trustworthy even though the SDK's step results are not (tracked
 in the SDK bug report *"`Result` swallows capability errors"*).
 

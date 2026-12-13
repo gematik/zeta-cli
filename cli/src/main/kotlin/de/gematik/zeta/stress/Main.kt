@@ -42,6 +42,7 @@ import de.gematik.zeta.stress.runner.Progress
 import de.gematik.zeta.stress.runner.Reporter
 import de.gematik.zeta.stress.runner.Snapshot
 import de.gematik.zeta.stress.scenario.Expire
+import de.gematik.zeta.stress.scenario.ExpirePicker
 import de.gematik.zeta.stress.scenario.PoppPicker
 import de.gematik.zeta.stress.scenario.Scenario
 import de.gematik.zeta.stress.scenario.ScenarioDeps
@@ -188,13 +189,21 @@ class RunCommand : CliktCommand(name = "run") {
         val resource = prof.resource?.takeIf { it.isNotBlank() } ?: throw UsageError("profile must set 'resource:'")
         val scopes = prof.scopes ?: emptyList()
         val dbPath = dbOverride ?: prof.db ?: "stress.db"
-        val (expire, request) = when (prof.scenario) {
-            Scenario.LOGIN_STORM -> Expire.ALL to null
+        val fixed = { e: Expire -> { e } }
+        val request = when (prof.scenario) {
             Scenario.LOGIN_AND_VSDM_STORM ->
-                Expire.ALL to (prof.request ?: throw UsageError("scenario login-and-vsdm-storm needs a 'request:' block"))
-            Scenario.REFRESH_STORM -> Expire.ACCESS_ONLY to null
-            Scenario.REGISTER_STORM -> Expire.EVERYTHING to null
-            Scenario.DISCOVER_STORM -> Expire.EVERYTHING to null
+                prof.request ?: throw UsageError("scenario login-and-vsdm-storm needs a 'request:' block")
+            Scenario.READ_STORM -> prof.request ?: throw UsageError("scenario read-storm needs a 'request:' block")
+            else -> null
+        }
+        val expire: () -> Expire = when (prof.scenario) {
+            Scenario.LOGIN_STORM, Scenario.LOGIN_AND_VSDM_STORM -> fixed(Expire.ALL)
+            Scenario.REFRESH_STORM -> fixed(Expire.ACCESS_ONLY)
+            Scenario.REGISTER_STORM, Scenario.DISCOVER_STORM -> fixed(Expire.EVERYTHING)
+            Scenario.READ_STORM -> ExpirePicker(
+                prof.expireWeights ?: throw UsageError("scenario read-storm needs 'expire-weights:'"),
+                prof.cohort.seed,
+            )::next
         }
 
         val startedAt = java.time.LocalDateTime.now()
@@ -243,6 +252,7 @@ class RunCommand : CliktCommand(name = "run") {
                 attemptTimeoutMs = prof.attemptTimeoutMs,
                 request = request,
                 discoverOnly = prof.scenario == Scenario.DISCOVER_STORM,
+                labelOpByExpire = prof.scenario == Scenario.READ_STORM,
                 poppPicker = if (request?.popp == true) PoppPicker(PoppStore(db)) else null,
             )
             val start = d.clockMs()

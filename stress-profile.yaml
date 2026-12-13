@@ -59,7 +59,7 @@ cycle:
 # scope: zero:audience          # or a list:  scopes: [a, b]. Access-token scope the SDK requests.
 #
 # --- scenario ---
-# scenario: login-storm         # login-storm | login-and-vsdm-storm | refresh-churn
+# scenario: login-storm         # login-storm | login-and-vsdm-storm | refresh-storm | register-storm | discover-storm | read-storm
 #
 # --- load / timing ---
 # concurrency: 100              # max in-flight attempts + DB pool (coerced to 4..128)
@@ -73,12 +73,20 @@ cycle:
 # request-timeout: 30           # seconds
 # asl-prod: false               # use the ASL production environment
 #
-# --- login-and-vsdm-storm ONLY: the authenticated read after login (REQUIRED for that scenario) ---
+# --- read-storm ONLY: how often each attempt expires the access token only (the SDK refreshes, then
+# --- reads) or both tokens (the SDK exchanges anew, then reads). Integers >= 0, sum > 0. REQUIRED.
+# expire-weights:
+#   access: 3
+#   all: 1
+#   # the report labels the attempts "<request.op>/refresh" and "<request.op>/exchange"
+#
+# --- login-and-vsdm-storm and read-storm: the authenticated read (REQUIRED for those scenarios) ---
 # request:
 #   url: https://…/vsdservice/v1/vsdmbundle   # REQUIRED
 #   method: GET                               # default GET
 #   headers: { Accept: application/json }     # optional extra request headers
-#   popp: true                                # attach the identity's PoPP token as the `PoPP` header;
+#   popp: true                                # attach the identity's PoPP token as the `PoPP` header
+#                                             #   (read-storm defaults to false, the others to true);
 #                                             #   strict — an identity with no token → recorded failure
 #   expect-status: [200, 304]                 # success set (single int or list)
 #   op: vsdm                                  # reporter label

@@ -21,6 +21,7 @@
  */
 package de.gematik.zeta.stress.scenario
 
+import com.github.ajalt.clikt.core.UsageError
 import de.gematik.zeta.stress.runner.Phase
 import de.gematik.zeta.stress.runner.RateSchedule
 import de.gematik.zeta.stress.runner.Rates
@@ -56,6 +57,7 @@ class RunProfile(
     val durationMs: Long?,
     val scenario: Scenario,
     val request: VsdmRequest?,
+    val expireWeights: Map<Expire, Int>?,
     val ramp: RampSpec?,
     val popp: PoppSpec?,
     private val warmup: Phase?,
@@ -117,14 +119,18 @@ class RunProfile(
  * concurrency: 200
  * insecure: true
  * duration: 5m                    # total run time (ms/s/m/h; bare = seconds)
- * scenario: login-and-vsdm-storm  # login-storm | login-and-vsdm-storm | refresh-storm | register-storm
+ * scenario: login-and-vsdm-storm  # login-storm | login-and-vsdm-storm | refresh-storm | register-storm | read-storm
  *
- * request:                        # required for login-and-vsdm-storm
+ * expire-weights:                # read-storm only: how often each attempt wipes access token only / both tokens
+ *   access: 3
+ *   all: 1
+ *
+ * request:                        # required for login-and-vsdm-storm and read-storm
  *   url: https://vsdm-dev.tk.de/vsdservice/v1/vsdmbundle?profileVersion=1.0
  *   headers:
  *     Accept: application/fhir+json
  *     If-None-Match: '"0000000000000000000000000000000000000000000000000000000000000000"'
- *   popp: true                    # attach a cached PoPP token as the PoPP header
+ *   popp: true                    # attach a cached PoPP token as the PoPP header (read-storm: default false)
  *
  * warmup:                         # optional; the cycle repeats until `duration`
  *   name: warmup
@@ -155,6 +161,14 @@ object ProfileYaml {
             phase(e as? Map<*, *> ?: error("cycle entry ${i + 1} must be a mapping"), default = "phase${i + 1}")
         } ?: emptyList()
 
+        val scenario = scenario(root["scenario"]?.toString())
+        val requestMap = root["request"] as? Map<*, *>
+        val expireWeights = expireWeights(root["expire-weights"])
+        if (scenario == Scenario.READ_STORM) {
+            if (requestMap == null) throw UsageError("scenario read-storm needs a 'request:' block")
+            if (expireWeights == null) throw UsageError("scenario read-storm needs 'expire-weights:'")
+        }
+
         return RunProfile(
             db = root["db"]?.toString(),
             title = root["title"]?.toString()?.takeIf { it.isNotBlank() },
@@ -173,8 +187,9 @@ object ProfileYaml {
                 .let { if (it >= 100) null else it.coerceAtLeast(1) / 100.0 },
             randomClients = (root["random-clients"] as? Boolean) ?: false,
             durationMs = root["duration"]?.let { duration(it.toString()) },
-            scenario = scenario(root["scenario"]?.toString()),
-            request = (root["request"] as? Map<*, *>)?.let { request(it) },
+            scenario = scenario,
+            request = requestMap?.let { request(it, defaultPopp = scenario != Scenario.READ_STORM) },
+            expireWeights = expireWeights,
             ramp = (root["ramp"] as? Map<*, *>)?.let { ramp(it) },
             popp = (root["popp"] as? Map<*, *>)?.let { popp(it) },
             warmup = warmup,
@@ -216,15 +231,29 @@ object ProfileYaml {
         "refresh-storm" -> Scenario.REFRESH_STORM
         "register-storm" -> Scenario.REGISTER_STORM
         "discover-storm" -> Scenario.DISCOVER_STORM
-        else -> error("unknown scenario '$s' (login-storm | login-and-vsdm-storm | refresh-storm | register-storm | discover-storm)")
+        "read-storm" -> Scenario.READ_STORM
+        else -> error("unknown scenario '$s' (login-storm | login-and-vsdm-storm | refresh-storm | register-storm | discover-storm | read-storm)")
     }
 
-    private fun request(m: Map<*, *>): VsdmRequest = VsdmRequest(
+    private fun expireWeights(v: Any?): Map<Expire, Int>? {
+        if (v == null) return null
+        val m = v as? Map<*, *> ?: throw UsageError("expire-weights must be a mapping of access and all to a weight")
+        fun weight(key: String): Int {
+            val w = m[key] ?: return 0
+            return (w as? Number)?.toInt()?.takeIf { it >= 0 }
+                ?: throw UsageError("expire-weights.$key must be an integer of 0 or more")
+        }
+        val weights = mapOf(Expire.ACCESS_ONLY to weight("access"), Expire.TOKENS to weight("all"))
+        if (weights.values.sum() == 0) throw UsageError("expire-weights needs at least one weight above 0")
+        return weights
+    }
+
+    private fun request(m: Map<*, *>, defaultPopp: Boolean): VsdmRequest = VsdmRequest(
         url = m["url"]?.toString() ?: error("request block needs a 'url'"),
         method = m["method"]?.toString()?.uppercase() ?: "GET",
         headers = (m["headers"] as? Map<*, *>)?.entries?.associate { it.key.toString() to it.value.toString() }
             ?: emptyMap(),
-        popp = m["popp"] as? Boolean ?: true,
+        popp = m["popp"] as? Boolean ?: defaultPopp,
         expectStatus = statusSet(m["expect-status"] ?: m["expectStatus"]),
         opLabel = m["op"]?.toString() ?: "vsdm",
     )

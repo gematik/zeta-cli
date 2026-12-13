@@ -34,6 +34,7 @@ import de.gematik.zeta.stress.db.Db
 import de.gematik.zeta.stress.db.IdentityStore
 import de.gematik.zeta.stress.db.PoppStore
 import de.gematik.zeta.stress.identity.PoppJwt
+import de.gematik.zeta.stress.scenario.Expire
 import de.gematik.zeta.stress.scenario.ProfileYaml
 import de.gematik.zeta.stress.scenario.Scenario
 import de.gematik.zeta.stress.sdk.HttpSettings
@@ -64,7 +65,7 @@ class StressVerifyCommand : CliktCommand(name = "verify") {
     private val dbOverride: String? by option("--db", metavar = "FILE", help = "Override the profile's SQLite state file.")
     private val verbosity: Int by option("-v", "--verbose", help = "Raise log level (repeatable; -vvv shows every HTTP leg).").counted()
 
-    override fun help(context: Context) = "Prove one client runs the profile's scenario (login, and VSDM if configured) end-to-end."
+    override fun help(context: Context) = "Prove one client runs the profile's scenario (login, and VSDM or read if configured) end-to-end."
 
     override fun run() {
         applyLogLevel(verbosity)
@@ -72,7 +73,12 @@ class StressVerifyCommand : CliktCommand(name = "verify") {
         val resource = prof.resource?.takeIf { it.isNotBlank() } ?: throw UsageError("profile must set 'resource:'")
         val scenario = prof.scenario
         val vsdm = scenario == Scenario.LOGIN_AND_VSDM_STORM
-        val req = if (vsdm) prof.request ?: throw UsageError("login-and-vsdm-storm needs a 'request:' block") else null
+        val read = scenario == Scenario.READ_STORM
+        val req = when {
+            vsdm -> prof.request ?: throw UsageError("login-and-vsdm-storm needs a 'request:' block")
+            read -> prof.request ?: throw UsageError("read-storm needs a 'request:' block")
+            else -> null
+        }
         val dbPath = dbOverride ?: prof.db ?: "stress.db"
         val http = HttpSettings(prof.connectTimeoutMs, prof.requestTimeoutMs, prof.insecure, prof.caCerts, prof.aslProd)
         val scopes = prof.scopes ?: emptyList()
@@ -103,6 +109,11 @@ class StressVerifyCommand : CliktCommand(name = "verify") {
             runBlocking {
                 try {
                     val client = sdk.httpClient { applyStressHttp(http) }
+
+                    if (read) {
+                        verifyRead(client, sdk, expiry, req!!, pick.clientRef, checks)
+                        return@runBlocking
+                    }
 
                     // Expire the same state this scenario would, then assert the cold-start precondition.
                     val expectedPre = when (scenario) {
@@ -140,7 +151,7 @@ class StressVerifyCommand : CliktCommand(name = "verify") {
 
             val who = "client ${pick.clientRef} (identity ${pick.telematikId}${kvnr?.let { ", insurant $it" } ?: ""})"
             echo("verify [${scenario.name.lowercase().replace('_', '-')}] — $who")
-            echo(if (vsdm) "resource $resource → ${req!!.url}" else "resource $resource")
+            echo(if (req != null) "resource $resource → ${req.url}" else "resource $resource")
             echo("")
             checks.forEach { c -> echo("  ${if (c.ok) "✓" else "✗"} ${c.label}${if (c.ok) "" else "   → ${c.detail}"}") }
             echo("")
@@ -163,6 +174,38 @@ class StressVerifyCommand : CliktCommand(name = "verify") {
             checks += Check("login: access + refresh minted (nonce → sign → token exchange)", after == SdkStatus.HAS_ACCESS_AND_REFRESH_TOKEN, "$after")
         } catch (e: Throwable) {
             checks += Check("login: authenticate completed", false, e.message ?: e::class.simpleName ?: "unknown error")
+        }
+    }
+
+    // Each path the picker can take is driven once. The exchange goes first: a freshly preflighted client
+    // holds no refresh token, which only a login leaves behind, and the refresh path needs one.
+    private suspend fun verifyRead(
+        client: de.gematik.zeta.sdk.network.http.client.ZetaHttpClient,
+        sdk: de.gematik.zeta.sdk.ZetaSdkClient,
+        expiry: StateExpiry,
+        req: de.gematik.zeta.stress.scenario.VsdmRequest,
+        clientRef: String,
+        checks: MutableList<Check>,
+    ) {
+        val paths = listOf(
+            Triple(Expire.TOKENS, SdkStatus.REGISTERED_NO_VALID_TOKENS, "exchange"),
+            Triple(Expire.ACCESS_ONLY, SdkStatus.HAS_REFRESH_TOKEN, "refresh"),
+        )
+        for ((expire, expectedPre, path) in paths) {
+            try {
+                if (expire == Expire.ACCESS_ONLY) expiry.expireAccessTokenOnly(clientRef) else expiry.expireTokens(clientRef)
+                val before = sdk.status().getOrThrow()
+                checks += Check("$path: pre-state is $expectedPre", before == expectedPre, "$before")
+                val code = client.request(req.url) {
+                    method = HttpMethod.parse(req.method)
+                    req.headers.forEach { (k, v) -> header(k, v) }
+                }.status.value
+                checks += Check("$path: HTTP $code accepted", code in req.expectStatus, "expected ${req.expectStatus}")
+                val after = sdk.status().getOrThrow()
+                checks += Check("$path: access + refresh held after the read", after == SdkStatus.HAS_ACCESS_AND_REFRESH_TOKEN, "$after")
+            } catch (e: Throwable) {
+                checks += Check("$path: request completed", false, e.message ?: e::class.simpleName ?: "unknown error")
+            }
         }
     }
 

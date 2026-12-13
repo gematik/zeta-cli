@@ -79,6 +79,8 @@ class ScenarioDeps(
     // self-test the harness (rate control, concurrency, reporting) with minimal server load.
     val discoverOnly: Boolean = false,
     val poppPicker: PoppPicker? = null,
+    // read-storm: the op label gets the path the SDK took, so the report keeps refresh and exchange apart.
+    val labelOpByExpire: Boolean = false,
 )
 
 /**
@@ -153,7 +155,8 @@ fun preflight(
 }
 
 /** What to wipe from a client's state before an attempt, to force real token-endpoint load. */
-enum class Expire { NONE, ACCESS_ONLY, ALL, EVERYTHING }
+/** [TOKENS] keeps the ASL session, [ALL] drops it too. */
+enum class Expire { NONE, ACCESS_ONLY, TOKENS, ALL, EVERYTHING }
 
 /**
  * Runs one attempt against an already-built [sdk], optionally expiring state first, and records the
@@ -164,10 +167,16 @@ enum class Expire { NONE, ACCESS_ONLY, ALL, EVERYTHING }
  * cached PoPP token is attached as the `PoPP` header. A stall is capped by
  * [ScenarioDeps.attemptTimeoutMs] and recorded as a failure.
  */
-private suspend fun runAttempt(deps: ScenarioDeps, sdk: ZetaSdkClient, http: ZetaHttpClient?, row: ClientRow, expire: Expire) {
+private suspend fun runAttempt(deps: ScenarioDeps, sdk: ZetaSdkClient, http: ZetaHttpClient?, row: ClientRow, expireOf: () -> Expire) {
     val start = deps.clockMs()
+    val expire = expireOf()
     val req = deps.request
-    val op = if (deps.discoverOnly) "discover" else req?.opLabel ?: "authenticate"
+    val op = when {
+        deps.discoverOnly -> "discover"
+        req == null -> "authenticate"
+        deps.labelOpByExpire -> readOpLabel(req.opLabel, expire)
+        else -> req.opLabel
+    }
     // httpStatus is null for the login-only path (authenticate has no HTTP response); the VSDM path fills it.
     fun rec(ok: Boolean, error: String?, httpStatus: Int? = null) =
         deps.reporter.record(Attempt(op, deps.clockMs() - start, ok, error, row.clientRef, row.telematikId, httpStatus))
@@ -175,6 +184,7 @@ private suspend fun runAttempt(deps: ScenarioDeps, sdk: ZetaSdkClient, http: Zet
         withTimeout(deps.attemptTimeoutMs) {
             when (expire) {
                 Expire.ALL -> deps.stateExpiry.expireAll(row.clientRef)
+                Expire.TOKENS -> deps.stateExpiry.expireTokens(row.clientRef)
                 Expire.ACCESS_ONLY -> deps.stateExpiry.expireAccessTokenOnly(row.clientRef)
                 Expire.EVERYTHING -> deps.stateExpiry.expireEverything(row.clientRef)
                 Expire.NONE -> Unit
@@ -261,7 +271,7 @@ private suspend fun runOne(
     scopes: List<String>,
     pool: ClientPool?,
     row: ClientRow,
-    expire: Expire,
+    expire: () -> Expire,
 ) {
     if (pool != null) {
         val sdk = pool.get(row) ?: return
@@ -293,14 +303,14 @@ fun profile(
     concurrency: Int,
     schedule: RateSchedule,
     durationMs: Long,
-    expire: Expire,
+    expire: () -> Expire,
     scopes: List<String>,
     onTick: (Long, Int, Snapshot) -> Unit,
     maxFailFraction: Double? = null,
     perAttempt: Boolean = false,
 ): DriverResult {
     require(clients.isNotEmpty()) { "no registered clients for $resource — run preflight first" }
-    log.info { "Profile: ${clients.size} clients for ${durationMs / 1000}s, expire=$expire, perAttempt=$perAttempt" }
+    log.info { "Profile: ${clients.size} clients for ${durationMs / 1000}s, perAttempt=$perAttempt" }
 
     val pool = if (perAttempt) null else ClientPool(deps, resource, scopes)
     try {
@@ -339,7 +349,7 @@ fun ramp(
     durationMs: Long,
     maxFailFraction: Double,
     maxP99Ms: Long,
-    expire: Expire,
+    expire: () -> Expire,
     scopes: List<String>,
     onTick: (Long, Int, Snapshot) -> Unit,
     perAttempt: Boolean = false,
